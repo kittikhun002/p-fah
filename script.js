@@ -5,8 +5,49 @@
  */
 
 // ==========================================
-// 1. CONFIGURATION & LOCAL STORAGE
+// 1. CONFIGURATION, FIREBASE & LOCAL STORAGE
 // ==========================================
+// ใส่ค่า firebaseConfig ที่ได้จาก Firebase Console ตรงนี้
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBIzgCftIEUApg4MO9GltGgGvhKUjfiaUI",
+  authDomain: "pfah-1d146.firebaseapp.com",
+  projectId: "pfah-1d146",
+  storageBucket: "pfah-1d146.firebasestorage.app",
+  messagingSenderId: "46506965731",
+  appId: "1:46506965731:web:60856cec515275bfb8e3d6",
+  measurementId: "G-R7M5EQW9V4"
+};
+
+let db = null;
+const FIRESTORE_COLLECTION = 'romantic_web';
+const FIRESTORE_DOC_ID = 'shared_config';
+
+function initFirebase() {
+  const isConfigured =
+    typeof firebase !== 'undefined' &&
+    FIREBASE_CONFIG.apiKey &&
+    FIREBASE_CONFIG.apiKey !== 'YOUR_API_KEY' &&
+    FIREBASE_CONFIG.projectId &&
+    FIREBASE_CONFIG.projectId !== 'YOUR_PROJECT_ID';
+
+  if (!isConfigured) {
+    console.info('Firebase ยังไม่ได้ตั้งค่า: กำลังใช้งานโหมดบันทึกในเครื่อง (localStorage)');
+    return false;
+  }
+
+  try {
+    if (!firebase.apps.length) {
+      firebase.initializeApp(FIREBASE_CONFIG);
+    }
+    db = firebase.firestore();
+    return true;
+  } catch (e) {
+    console.warn('ไม่สามารถเชื่อมต่อ Firebase ได้:', e);
+    db = null;
+    return false;
+  }
+}
+
 const DEFAULT_CONFIG = {
   myName: 'น้องเพชร',
   loverName: 'พี่ฟ้า',
@@ -23,8 +64,9 @@ const DEFAULT_CONFIG = {
 };
 
 let config = { ...DEFAULT_CONFIG };
+let lastRenderedLetter = '';
 
-// Load saved config if exists
+// Load saved config (from localStorage first, then subscribe to Firebase real-time updates)
 function loadConfig() {
   try {
     const saved = localStorage.getItem('romantic_web_config_v2');
@@ -37,6 +79,34 @@ function loadConfig() {
     console.warn('Could not load config from localStorage', e);
   }
   applyConfigToUI();
+
+  if (initFirebase() && db) {
+    db.collection(FIRESTORE_COLLECTION)
+      .doc(FIRESTORE_DOC_ID)
+      .onSnapshot(
+        (doc) => {
+          if (doc.exists) {
+            config = { ...DEFAULT_CONFIG, ...doc.data() };
+            try {
+              localStorage.setItem('romantic_web_config_v2', JSON.stringify(config));
+            } catch (e) {
+              console.warn('Could not cache config to localStorage', e);
+            }
+            applyConfigToUI();
+            updateLoveTimer();
+          } else {
+            // Create initial document if it doesn't exist yet
+            db.collection(FIRESTORE_COLLECTION)
+              .doc(FIRESTORE_DOC_ID)
+              .set(config)
+              .catch((err) => console.warn('Could not initialize Firestore doc', err));
+          }
+        },
+        (err) => {
+          console.warn('Firebase real-time listener error:', err);
+        }
+      );
+  }
 }
 
 function saveConfig() {
@@ -46,6 +116,16 @@ function saveConfig() {
     console.warn('Could not save config to localStorage', e);
   }
   applyConfigToUI();
+
+  if (db) {
+    db.collection(FIRESTORE_COLLECTION)
+      .doc(FIRESTORE_DOC_ID)
+      .set(config)
+      .catch((err) => {
+        console.error('Could not save config to Firebase:', err);
+        alert('บันทึกขึ้นออนไลน์ไม่สำเร็จ กรุณาตรวจสอบการตั้งค่า Firebase Rules หรืออินเทอร์เน็ต');
+      });
+  }
 }
 
 function formatThaiDate(dateString) {
@@ -79,6 +159,12 @@ function applyConfigToUI() {
   document.getElementById('input-lover-name').value = config.loverName;
   document.getElementById('input-anniv-date').value = config.annivDate;
   document.getElementById('input-custom-letter').value = config.letterContent;
+
+  // Re-type letter if already opened and content changed
+  if (typeof typewriterStarted !== 'undefined' && typewriterStarted && config.letterContent !== lastRenderedLetter) {
+    lastRenderedLetter = config.letterContent;
+    typeWriterEffect(config.letterContent);
+  }
 }
 
 // ==========================================
@@ -508,16 +594,7 @@ const defaultPhotos = [
 
 let savedPhotos = [];
 
-function loadSavedPhotos() {
-  try {
-    const raw = localStorage.getItem('peefah_gallery_photos');
-    if (raw) {
-      savedPhotos = JSON.parse(raw);
-    }
-  } catch (e) {
-    savedPhotos = [];
-  }
-
+function renderGalleryPhotos() {
   for (let i = 0; i < 4; i++) {
     const frame = document.getElementById(`frame-${i}`);
     const img = document.getElementById(`img-${i}`);
@@ -540,6 +617,79 @@ function loadSavedPhotos() {
   }
 }
 
+function compressImageFile(file, maxSize = 1200, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file'));
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSize || height > maxSize) {
+          if (width >= height) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          } else {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        // Keep well under Firestore's 1 MB document limit
+        if (dataUrl.length > 850000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+        }
+        resolve(dataUrl);
+      };
+      img.src = event.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadSavedPhotos() {
+  try {
+    const raw = localStorage.getItem('peefah_gallery_photos');
+    if (raw) {
+      savedPhotos = JSON.parse(raw);
+    }
+  } catch (e) {
+    savedPhotos = [];
+  }
+  renderGalleryPhotos();
+
+  if (db) {
+    for (let i = 0; i < 4; i++) {
+      db.collection(FIRESTORE_COLLECTION)
+        .doc(`photo_${i}`)
+        .onSnapshot(
+          (doc) => {
+            if (doc.exists && doc.data().dataUrl) {
+              savedPhotos[i] = doc.data().dataUrl;
+              try {
+                localStorage.setItem('peefah_gallery_photos', JSON.stringify(savedPhotos));
+              } catch (e) {
+                console.warn('Could not cache photo to localStorage', e);
+              }
+              renderGalleryPhotos();
+            }
+          },
+          (err) => {
+            console.warn(`Firebase photo_${i} listener error:`, err);
+          }
+        );
+    }
+  }
+}
+
 function saveSinglePhoto(index, dataUrl) {
   savedPhotos[index] = dataUrl;
   try {
@@ -547,7 +697,17 @@ function saveSinglePhoto(index, dataUrl) {
   } catch (e) {
     console.warn('Could not save photo to localStorage', e);
   }
-  loadSavedPhotos();
+  renderGalleryPhotos();
+
+  if (db) {
+    db.collection(FIRESTORE_COLLECTION)
+      .doc(`photo_${index}`)
+      .set({ dataUrl, updatedAt: Date.now() })
+      .catch((err) => {
+        console.error(`Could not save photo_${index} to Firebase:`, err);
+        alert('อัปโหลดรูปขึ้นออนไลน์ไม่สำเร็จ กรุณาตรวจสอบ Firebase Rules หรือขนาดรูป');
+      });
+  }
 }
 
 polaroidItems.forEach(item => {
@@ -580,17 +740,21 @@ polaroidItems.forEach(item => {
     fileInput.click();
   });
 
-  fileInput.addEventListener('change', (e) => {
+  fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      saveSinglePhoto(index, event.target.result);
+    try {
+      const compressedDataUrl = await compressImageFile(file);
+      saveSinglePhoto(index, compressedDataUrl);
       romanticAudio.playSuccessChime();
       launchHeartConfetti(window.innerWidth / 2, window.innerHeight / 2, 50);
-    };
-    reader.readAsDataURL(file);
+    } catch (err) {
+      console.error('Error processing image:', err);
+      alert('ไม่สามารถอ่านไฟล์รูปภาพนี้ได้ กรุณาลองเลือกรูปอื่นครับ');
+    } finally {
+      fileInput.value = '';
+    }
   });
 });
 
@@ -613,9 +777,11 @@ const loveEnvelope = document.getElementById('love-envelope');
 const letterWrapper = document.getElementById('letter-paper-wrapper');
 const typewriterContainer = document.getElementById('typewriter-content');
 let typewriterStarted = false;
+let typewriterTimeout = null;
 
 function typeWriterEffect(text, index = 0) {
   if (index === 0) {
+    clearTimeout(typewriterTimeout);
     typewriterContainer.innerHTML = '<span class="cursor"></span>';
   }
 
@@ -633,7 +799,7 @@ function typeWriterEffect(text, index = 0) {
       romanticAudio.playChime(1046.50 + Math.random() * 200, 0, 0.1, 0.04);
     }
 
-    setTimeout(() => {
+    typewriterTimeout = setTimeout(() => {
       typeWriterEffect(text, index + 1);
     }, char === '\n' ? 350 : 38);
   }
@@ -649,6 +815,7 @@ loveEnvelope.addEventListener('click', () => {
 
     if (!typewriterStarted) {
       typewriterStarted = true;
+      lastRenderedLetter = config.letterContent;
       typeWriterEffect(config.letterContent);
     }
   }, 250);
@@ -759,12 +926,6 @@ settingsForm.addEventListener('submit', (e) => {
 
   saveConfig();
   updateLoveTimer();
-
-  // If typewriter was already started, re-type
-  if (typewriterStarted) {
-    typewriterContainer.textContent = '';
-    typeWriterEffect(config.letterContent);
-  }
 
   settingsModal.classList.add('hidden');
   romanticAudio.playSuccessChime();

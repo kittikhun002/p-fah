@@ -322,7 +322,7 @@
         <h3>⚙️ ปรับแต่งข้อมูลส่วนตัว</h3>
         <button class="modal-close" id="settings-close">&times;</button>
       </div>
-      <p class="settings-desc">แก้ไขชื่อและวันครบรอบได้ที่นี่ ข้อมูลจะถูกบันทึกไว้ในเครื่องของคุณทันที</p>
+      <p class="settings-desc">แก้ไขชื่อ วันครบรอบ และจดหมายได้ที่นี่ ข้อมูลจะถูกซิงก์ให้ทุกคนเห็นตรงกันทันที</p>
 
       <form id="settings-form" class="settings-form">
         <div class="form-group">
@@ -355,6 +355,10 @@
 
   <!-- Canvas for Heart Fireworks & Confetti -->
   <canvas id="confetti-canvas"></canvas>
+
+  <!-- Firebase SDK (Compat) for Real-time Sync -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
   <script src="script.js"></script>
 </body>
